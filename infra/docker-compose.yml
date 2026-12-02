@@ -1,10 +1,13 @@
 # MadridGo local development stack.
 # Usage (from repo root):  docker compose -f infra/docker-compose.yml --env-file .env up -d --build
+# Every long-running service has `restart: unless-stopped`, so the whole stack comes back after
+# Docker Desktop or the PC restarts (not only the worker); `docker compose stop` still sticks.
 name: madridgo
 
 services:
   db:
     image: postgis/postgis:17-3.5
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-madridgo}
       POSTGRES_USER: ${POSTGRES_USER:-madridgo}
@@ -21,6 +24,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no"]  # cache only, no persistence
     ports:
       - "127.0.0.1:6379:6379"   # localhost only
@@ -32,6 +36,7 @@ services:
 
   api:
     build: ../services/api
+    restart: unless-stopped
     environment:
       MADRIDGO_ENVIRONMENT: ${MADRIDGO_ENVIRONMENT:-development}
       MADRIDGO_DATABASE_URL: postgresql://${POSTGRES_USER:-madridgo}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-madridgo}
@@ -88,6 +93,7 @@ services:
     image: opentripplanner/opentripplanner:2.10.0
     profiles: ["otp"]
     command: ["--load", "--serve"]
+    restart: unless-stopped
     environment:
       JAVA_TOOL_OPTIONS: "-Xmx${OTP_HEAP:-3g}"
     ports:

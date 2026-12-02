@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import httpx
+from redis.exceptions import RedisError
 
 from app.realtime import emt, renfe, usual
 from app.realtime.accuracy import Sampler, aggregate_and_prune
@@ -262,25 +263,35 @@ class Worker:
         self.starts.clear()
 
 
-async def run_forever(worker: Worker, renfe_every_s: float, alerts_every_s: float) -> None:
+async def run_forever(
+    worker: Worker, renfe_every_s: float, alerts_every_s: float, rounds: int | None = None
+) -> None:
+    """Poll until stopped (`rounds` limits it, for tests). A round that cannot reach the
+    cache (Redis still starting after a reboot, or restarting) is logged and retried on the
+    next round instead of ending the worker."""
     loop = asyncio.get_running_loop()
     next_alerts = next_prune = loop.time()
-    while True:
+    done = 0
+    while rounds is None or done < rounds:
+        done += 1
         started = loop.time()
-        sample = await worker.poll_renfe()
-        await record_health(worker.pool, sample)
-        log.info(
-            "renfe ok=%s trips=%s age=%s match=%s err=%s",
-            sample.ok,
-            sample.entity_count,
-            sample.feed_age_s,
-            sample.match_rate,
-            sample.error,
-        )
-        if started >= next_alerts:
-            for s in await worker.poll_alerts():
-                await record_health(worker.pool, s)
-            next_alerts = started + alerts_every_s
+        try:
+            sample = await worker.poll_renfe()
+            await record_health(worker.pool, sample)
+            log.info(
+                "renfe ok=%s trips=%s age=%s match=%s err=%s",
+                sample.ok,
+                sample.entity_count,
+                sample.feed_age_s,
+                sample.match_rate,
+                sample.error,
+            )
+            if started >= next_alerts:
+                for s in await worker.poll_alerts():
+                    await record_health(worker.pool, s)
+                next_alerts = started + alerts_every_s
+        except (RedisError, OSError) as exc:
+            log.warning("cache unreachable (%s): trying again next round", type(exc).__name__)
         if started >= next_prune:
             await worker.prune()
             next_prune = started + 24 * 3600
